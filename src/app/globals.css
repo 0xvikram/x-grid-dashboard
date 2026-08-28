@@ -1,26 +1,35 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --background: #000000;
+  --foreground: #e7e9ea;
 }
 
 body {
-  background: var(--background);
   color: var(--foreground);
+  background: var(--background);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* Heatmap Styles Override for X Dark Mode */
+.react-calendar-heatmap text {
+  font-size: 10px;
+  fill: #71767b;
+}
+.react-calendar-heatmap .react-calendar-heatmap-weekday-label {
+  font-size: 8px;
+}
+.react-calendar-heatmap rect {
+  rx: 2;
+  ry: 2;
+  stroke: #000000;
+  stroke-width: 1px;
+}
+.react-calendar-heatmap .color-empty {
+  fill: #16181c;
+}
+/* X Brand Blue scale */
+.react-calendar-heatmap .color-scale-1 { fill: #003057; }
+.react-calendar-heatmap .color-scale-2 { fill: #005599; }
+.react-calendar-heatmap .color-scale-3 { fill: #0077d9; }
+.react-calendar-heatmap .color-scale-4 { fill: #1d9bf0; }
