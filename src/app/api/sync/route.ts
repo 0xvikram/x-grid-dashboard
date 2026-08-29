@@ -1,108 +1,112 @@
 import { NextResponse } from 'next/server';
-import puppeteer from 'puppeteer';
+import { isValidTimeZone } from '@/lib/dates';
+import { toPayload, WINDOW_DAYS } from '@/lib/payload';
+import {
+  emptyAccount,
+  mergeTweets,
+  normalizeHandle,
+  readAccount,
+  readToken,
+  saveToken,
+  writeAccount,
+} from '@/lib/store';
+import { SyncError, syncAccount } from '@/lib/x-client';
+
+// Puppeteer needs the Node runtime and a real browser launch takes a while.
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
+
+/**
+ * One sync per handle at a time. Two concurrent Chrome launches against the
+ * same session both get throttled by X and race on the store file.
+ */
+const inFlight = new Map<string, Promise<Response>>();
 
 export async function POST(req: Request) {
+  let body: unknown;
   try {
-    const { token, handle } = await req.json();
-    
-    if (!token || !handle) {
-      return NextResponse.json({ error: 'Missing token or handle' }, { status: 400 });
-    }
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
+  }
 
-    console.log(`Starting sync for @${handle}...`);
+  const { handle: rawHandle, token: rawToken, timeZone: rawTz } =
+    (body ?? {}) as Record<string, unknown>;
 
-    // Launch puppeteer in headless mode
-    const browser = await puppeteer.launch({ 
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'] 
+  const handle = normalizeHandle(rawHandle);
+  if (!handle) {
+    return NextResponse.json(
+      { error: 'Enter a valid X handle (letters, numbers and underscores).' },
+      { status: 400 },
+    );
+  }
+
+  const timeZone =
+    typeof rawTz === 'string' && isValidTimeZone(rawTz) ? rawTz : 'UTC';
+
+  // A re-sync reuses the stored token, so the phone-posted tweets can be
+  // picked up later without pasting the cookie again.
+  const token =
+    (typeof rawToken === 'string' && rawToken.trim()) || (await readToken(handle));
+  if (!token) {
+    return NextResponse.json(
+      { error: 'No auth_token on file for this account — connect it again.' },
+      { status: 400 },
+    );
+  }
+
+  const existing = inFlight.get(handle);
+  if (existing) return existing.then((r) => r.clone());
+
+  const job = runSync(handle, token, timeZone).finally(() => inFlight.delete(handle));
+  inFlight.set(handle, job);
+  return job.then((r) => r.clone());
+}
+
+async function runSync(handle: string, token: string, timeZone: string): Promise<Response> {
+  const account = (await readAccount(handle)) ?? emptyAccount(handle, timeZone);
+  account.timeZone = timeZone;
+
+  try {
+    const result = await syncAccount({ handle, token, timeZone, windowDays: WINDOW_DAYS });
+    const added = mergeTweets(account, result.tweets);
+
+    if (result.profile.userId) account.userId = result.profile.userId;
+    if (result.profile.name) account.name = result.profile.name;
+    if (result.profile.avatar) account.avatar = result.profile.avatar;
+    account.lastSyncAt = new Date().toISOString();
+    account.lastSyncError = result.rateLimited
+      ? 'X rate-limited the sync partway through; run it again in a few minutes to reach further back.'
+      : null;
+
+    await Promise.all([writeAccount(account), saveToken(handle, token)]);
+
+    return NextResponse.json({
+      success: true,
+      added,
+      scanned: result.tweets.length,
+      reachedWindowStart: result.reachedWindowStart,
+      rateLimited: result.rateLimited,
+      source: result.source,
+      account: toPayload(account),
     });
-    const page = await browser.newPage();
+  } catch (err) {
+    const message =
+      err instanceof SyncError
+        ? err.message
+        : err instanceof Error
+          ? err.message
+          : 'Sync failed.';
+    const status = err instanceof SyncError && err.code === 'bad_token' ? 401 : 502;
 
-    // Set the auth cookie
-    await page.setCookie({
-      name: 'auth_token',
-      value: token,
-      domain: '.x.com',
-      path: '/',
-      secure: true,
-      httpOnly: true,
-      sameSite: 'None'
-    });
+    account.lastSyncError = message;
+    await writeAccount(account).catch(() => {});
 
-    // Go to the user's profile, specifically the "Posts and Replies" tab to get maximum density
-    await page.goto(`https://x.com/${handle}/with_replies`, { waitUntil: 'networkidle2' });
-
-    // Wait for the timeline to load tweets
-    try {
-      await page.waitForSelector('article[data-testid="tweet"]', { timeout: 15000 });
-    } catch (e) {
-      console.warn("Could not find tweets, maybe the account has none or the token is invalid.");
-      await browser.close();
-      return NextResponse.json({ error: 'Could not load profile. Check if token and handle are correct.' }, { status: 400 });
-    }
-
-    // Scrape profile info (Name and Avatar)
-    const profileInfo = await page.evaluate(() => {
-      let name = '';
-      let avatar = '';
-      try {
-        const nameEl = document.querySelector('div[data-testid="UserName"] span');
-        if (nameEl && nameEl.textContent) name = nameEl.textContent;
-        const imgEl = document.querySelector('a[href$="/photo"] img') || document.querySelector('img[alt*="Profile"]');
-        if (imgEl) avatar = (imgEl as HTMLImageElement).src;
-      } catch (e) {}
-      return { name, avatar };
-    });
-
-    // X (Twitter) uses a "Virtualized List" for the timeline, meaning tweets are 
-    // removed from the DOM as you scroll past them to save memory. 
-    // We must collect the dates *during* the scroll loop, not just at the end.
-    const allExtractedDates = new Set<string>();
-
-    for (let i = 0; i < 15; i++) {
-      // 1. Collect whatever is currently on screen
-      const datesOnScreen = await page.evaluate(() => {
-        const timeElements = document.querySelectorAll('time');
-        const dates: string[] = [];
-        timeElements.forEach((el) => {
-          const datetime = el.getAttribute('datetime');
-          // Only grab actual tweet timestamps (ignores "Joined Date")
-          if (datetime && datetime.includes('T') && datetime.includes('Z')) {
-            dates.push(datetime);
-          }
-        });
-        return dates;
-      });
-
-      // Add them to our Set (handles duplicates automatically)
-      datesOnScreen.forEach(d => allExtractedDates.add(d));
-
-      // 2. Scroll down by a fixed amount to trigger the next batch
-      await page.evaluate(() => window.scrollBy(0, 1200));
-      await new Promise(resolve => setTimeout(resolve, 1500));
-    }
-
-    await browser.close();
-
-    // Process dates into a map of { 'YYYY-MM-DD': count }
-    const postsMap: Record<string, number> = {};
-    allExtractedDates.forEach(isoString => {
-      const date = isoString.split('T')[0];
-      postsMap[date] = (postsMap[date] || 0) + 1;
-    });
-
-    const result = Object.keys(postsMap).map(date => ({
-      date,
-      count: postsMap[date]
-    }));
-
-    return NextResponse.json({ 
-      success: true, 
-      data: result,
-      profile: profileInfo 
-    });
-  } catch (error: any) {
-    console.error("Sync error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error(`[sync] @${handle} failed:`, err);
+    return NextResponse.json(
+      { error: message, account: toPayload(account) },
+      { status },
+    );
   }
 }

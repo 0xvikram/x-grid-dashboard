@@ -3,33 +3,117 @@
 :root {
   --background: #000000;
   --foreground: #e7e9ea;
+  --muted: #71767b;
+  --panel: #16181c;
+  --border: #2f3336;
+  --accent: #1d9bf0;
 }
 
 body {
   color: var(--foreground);
   background: var(--background);
   font-family: Arial, Helvetica, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* Heatmap Styles Override for X Dark Mode */
-.react-calendar-heatmap text {
-  font-size: 10px;
-  fill: #71767b;
+/* Keep iOS from zooming when a form field is focused. */
+input,
+select,
+textarea {
+  font-size: 16px;
 }
+
+@media (min-width: 640px) {
+  input,
+  select,
+  textarea {
+    font-size: inherit;
+  }
+}
+
+/* --- Heatmap ------------------------------------------------------------- */
+
+.react-calendar-heatmap text {
+  font-size: 9px;
+  fill: var(--muted);
+}
+
 .react-calendar-heatmap .react-calendar-heatmap-weekday-label {
   font-size: 8px;
 }
+
+.react-calendar-heatmap .react-calendar-heatmap-small-text {
+  font-size: 5px;
+}
+
 .react-calendar-heatmap rect {
   rx: 2;
   ry: 2;
   stroke: #000000;
   stroke-width: 1px;
+  cursor: pointer;
+  transition: fill 120ms ease;
 }
+
+.react-calendar-heatmap rect:hover {
+  stroke: var(--muted);
+}
+
+.react-calendar-heatmap rect.selected {
+  stroke: var(--foreground);
+  stroke-width: 1.5px;
+}
+
+/*
+ * The scale steps have to clear the empty tone by a wide margin — on a black
+ * page a near-black blue reads as "no activity", which made real posting days
+ * look like gaps.
+ */
 .react-calendar-heatmap .color-empty {
-  fill: #16181c;
+  fill: #1c1f23;
 }
-/* X Brand Blue scale */
-.react-calendar-heatmap .color-scale-1 { fill: #003057; }
-.react-calendar-heatmap .color-scale-2 { fill: #005599; }
-.react-calendar-heatmap .color-scale-3 { fill: #0077d9; }
-.react-calendar-heatmap .color-scale-4 { fill: #1d9bf0; }
+.react-calendar-heatmap .color-scale-1 {
+  fill: #14476f;
+}
+.react-calendar-heatmap .color-scale-2 {
+  fill: #1a6ba8;
+}
+.react-calendar-heatmap .color-scale-3 {
+  fill: #1d9bf0;
+}
+.react-calendar-heatmap .color-scale-4 {
+  fill: #7dcbff;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Live-status halo. Slow and low-contrast so it reads as ambient, not urgent. */
+@keyframes xg-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  75%,
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+
+.xg-ping {
+  animation: xg-ping 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xg-ping {
+    animation: none;
+  }
+}
