@@ -7,7 +7,14 @@ import type { AccountPayload } from '@/lib/payload';
 /** Past this, the stored data is old enough to be worth re-syncing. */
 const FRESH_FOR_MS = 30 * 60 * 1000;
 
-export default function Footer({ account }: { account: AccountPayload | null }) {
+export default function Footer({
+  account,
+  autoSyncMinutes = 0,
+}: {
+  account: AccountPayload | null;
+  /** 0 when no background scheduler is running. */
+  autoSyncMinutes?: number;
+}) {
   const now = useNowMinute();
   const lastSync = account?.lastSyncAt ?? null;
   const age = lastSync && now ? now - Date.parse(lastSync) : null;
@@ -57,7 +64,8 @@ export default function Footer({ account }: { account: AccountPayload | null }) 
             {label}
           </span>
           <p className="text-[11px] text-[#71767b]">
-            Runs on your machine · no X API{account ? ` · ${account.timeZone}` : ''}
+            {autoSyncMinutes > 0 ? `Auto-syncs every ${autoSyncMinutes}m · ` : ''}
+            no X API{account ? ` · ${account.timeZone}` : ''}
           </p>
         </div>
       </div>

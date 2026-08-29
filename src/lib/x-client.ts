@@ -186,6 +186,8 @@ export async function syncAccount(opts: SyncOptions): Promise<SyncResult> {
   try {
     browser = await puppeteer.launch({
       headless: true,
+      // Containers ship their own Chromium rather than puppeteer's download.
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
       args: [
         '--no-sandbox',
         '--disable-setuid-sandbox',

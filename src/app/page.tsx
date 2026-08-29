@@ -71,6 +71,8 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [banner, setBanner] = useState<Banner>(null);
+  const [envConfigured, setEnvConfigured] = useState(false);
+  const [autoSyncMinutes, setAutoSyncMinutes] = useState(0);
 
   const syncingRef = useRef(false);
   const now = useNowMinute();
@@ -129,21 +131,27 @@ export default function Home() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const saved = localStorage.getItem(HANDLE_KEY);
       try {
-        if (!saved) return;
-        const res = await fetch(`/api/data?handle=${encodeURIComponent(saved)}`);
-        if (!res.ok) {
+        const saved = localStorage.getItem(HANDLE_KEY);
+        // With no handle the API answers for the env-configured account, so a
+        // deployment with X_AUTH_TOKEN set renders with no client state.
+        let res = await fetch(saved ? `/api/data?handle=${encodeURIComponent(saved)}` : '/api/data');
+        if (!res.ok && saved) {
           localStorage.removeItem(HANDLE_KEY);
-          return;
+          res = await fetch('/api/data');
         }
-        const { account: stored, hasToken } = await res.json();
-        if (cancelled) return;
-        setAccount(stored);
-        setHandle(stored.handle);
+        if (!res.ok) return;
 
-        const age = stored.lastSyncAt ? Date.now() - Date.parse(stored.lastSyncAt) : Infinity;
-        if (hasToken && age > STALE_MS) void runSync(stored.handle);
+        const payload = await res.json();
+        if (cancelled) return;
+        setAccount(payload.account);
+        setHandle(payload.account.handle);
+        setEnvConfigured(Boolean(payload.envConfigured));
+        setAutoSyncMinutes(payload.syncIntervalMinutes ?? 0);
+
+        const last = payload.account.lastSyncAt;
+        const age = last ? Date.now() - Date.parse(last) : Infinity;
+        if (payload.hasToken && age > STALE_MS) void runSync(payload.account.handle);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -212,14 +220,16 @@ export default function Home() {
               >
                 <RefreshCw size={17} className={syncing ? 'animate-spin' : undefined} />
               </button>
-              <button
-                onClick={() => void handleLogout()}
-                aria-label="Disconnect and delete stored data"
-                title="Disconnect and delete stored data"
-                className="rounded-full border border-[#2f3336] bg-[#16181c] p-2 text-[#71767b] transition-colors hover:bg-[#2f3336] hover:text-[#e7e9ea]"
-              >
-                <LogOut size={17} />
-              </button>
+              {!envConfigured && (
+                <button
+                  onClick={() => void handleLogout()}
+                  aria-label="Disconnect and delete stored data"
+                  title="Disconnect and delete stored data"
+                  className="rounded-full border border-[#2f3336] bg-[#16181c] p-2 text-[#71767b] transition-colors hover:bg-[#2f3336] hover:text-[#e7e9ea]"
+                >
+                  <LogOut size={17} />
+                </button>
+              )}
             </div>
           ) : (
             <button
@@ -296,7 +306,7 @@ export default function Home() {
             </p>
           </section>
 
-          <Footer account={account} />
+          <Footer account={account} autoSyncMinutes={autoSyncMinutes} />
         </main>
       </div>
 

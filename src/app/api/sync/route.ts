@@ -1,40 +1,26 @@
 import { NextResponse } from 'next/server';
+import { getEnvConfig } from '@/lib/config';
 import { isValidTimeZone } from '@/lib/dates';
-import { toPayload, WINDOW_DAYS } from '@/lib/payload';
-import {
-  emptyAccount,
-  mergeTweets,
-  normalizeHandle,
-  readAccount,
-  readToken,
-  saveToken,
-  writeAccount,
-} from '@/lib/store';
-import { SyncError, syncAccount } from '@/lib/x-client';
+import { toPayload } from '@/lib/payload';
+import { normalizeHandle } from '@/lib/store';
+import { resolveToken, syncAndStore } from '@/lib/sync-runner';
 
 // Puppeteer needs the Node runtime and a real browser launch takes a while.
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-/**
- * One sync per handle at a time. Two concurrent Chrome launches against the
- * same session both get throttled by X and race on the store file.
- */
-const inFlight = new Map<string, Promise<Response>>();
-
 export async function POST(req: Request) {
-  let body: unknown;
+  let body: Record<string, unknown> = {};
   try {
-    body = await req.json();
+    const parsed = await req.json();
+    if (parsed && typeof parsed === 'object') body = parsed as Record<string, unknown>;
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
+    // An empty body is fine when the deployment is configured by environment.
   }
 
-  const { handle: rawHandle, token: rawToken, timeZone: rawTz } =
-    (body ?? {}) as Record<string, unknown>;
-
-  const handle = normalizeHandle(rawHandle);
+  const env = getEnvConfig();
+  const handle = normalizeHandle(body.handle) ?? env?.handle ?? null;
   if (!handle) {
     return NextResponse.json(
       { error: 'Enter a valid X handle (letters, numbers and underscores).' },
@@ -42,71 +28,40 @@ export async function POST(req: Request) {
     );
   }
 
+  const rawTz = body.timeZone;
   const timeZone =
-    typeof rawTz === 'string' && isValidTimeZone(rawTz) ? rawTz : 'UTC';
+    typeof rawTz === 'string' && isValidTimeZone(rawTz)
+      ? rawTz
+      : (env?.timeZone ?? 'UTC');
 
-  // A re-sync reuses the stored token, so the phone-posted tweets can be
-  // picked up later without pasting the cookie again.
-  const token =
-    (typeof rawToken === 'string' && rawToken.trim()) || (await readToken(handle));
+  const provided = typeof body.token === 'string' ? body.token : undefined;
+  const token = await resolveToken(handle, provided);
   if (!token) {
     return NextResponse.json(
-      { error: 'No auth_token on file for this account — connect it again.' },
+      { error: 'No auth_token available — connect the account, or set X_AUTH_TOKEN.' },
       { status: 400 },
     );
   }
 
-  const existing = inFlight.get(handle);
-  if (existing) return existing.then((r) => r.clone());
+  // A token that came from the environment belongs to the environment; don't
+  // copy it into the data directory.
+  const fromEnv = !provided && env?.token === token;
+  const outcome = await syncAndStore({ handle, token, timeZone, persistToken: !fromEnv });
 
-  const job = runSync(handle, token, timeZone).finally(() => inFlight.delete(handle));
-  inFlight.set(handle, job);
-  return job.then((r) => r.clone());
-}
-
-async function runSync(handle: string, token: string, timeZone: string): Promise<Response> {
-  const account = (await readAccount(handle)) ?? emptyAccount(handle, timeZone);
-  account.timeZone = timeZone;
-
-  try {
-    const result = await syncAccount({ handle, token, timeZone, windowDays: WINDOW_DAYS });
-    const added = mergeTweets(account, result.tweets);
-
-    if (result.profile.userId) account.userId = result.profile.userId;
-    if (result.profile.name) account.name = result.profile.name;
-    if (result.profile.avatar) account.avatar = result.profile.avatar;
-    account.lastSyncAt = new Date().toISOString();
-    account.lastSyncError = result.rateLimited
-      ? 'X rate-limited the sync partway through; run it again in a few minutes to reach further back.'
-      : null;
-
-    await Promise.all([writeAccount(account), saveToken(handle, token)]);
-
-    return NextResponse.json({
-      success: true,
-      added,
-      scanned: result.tweets.length,
-      reachedWindowStart: result.reachedWindowStart,
-      rateLimited: result.rateLimited,
-      source: result.source,
-      account: toPayload(account),
-    });
-  } catch (err) {
-    const message =
-      err instanceof SyncError
-        ? err.message
-        : err instanceof Error
-          ? err.message
-          : 'Sync failed.';
-    const status = err instanceof SyncError && err.code === 'bad_token' ? 401 : 502;
-
-    account.lastSyncError = message;
-    await writeAccount(account).catch(() => {});
-
-    console.error(`[sync] @${handle} failed:`, err);
+  if (!outcome.ok) {
     return NextResponse.json(
-      { error: message, account: toPayload(account) },
-      { status },
+      { error: outcome.error, account: toPayload(outcome.account) },
+      { status: outcome.code === 'bad_token' ? 401 : 502 },
     );
   }
+
+  return NextResponse.json({
+    success: true,
+    added: outcome.added,
+    scanned: outcome.scanned,
+    rateLimited: outcome.rateLimited,
+    reachedWindowStart: outcome.reachedWindowStart,
+    source: outcome.source,
+    account: toPayload(outcome.account),
+  });
 }

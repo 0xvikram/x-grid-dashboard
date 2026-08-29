@@ -1,0 +1,16 @@
+services:
+  x-grid:
+    build: .
+    image: x-grid
+    container_name: x-grid
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file: .env
+    volumes:
+      # Keeps synced history across redeploys. Without it every restart
+      # starts from an empty grid and has to re-scrape a year.
+      - xgrid-data:/app/.data
+
+volumes:
+  xgrid-data:
